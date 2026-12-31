@@ -143,7 +143,7 @@ struct ContentView: View {
             guard let audioURL else {
                 DispatchQueue.main.async { status = "這個檔案沒有音軌" }; return
             }
-            recognize(audioURL)
+            recognize(amplify(audioURL))
         }
     }
 
@@ -161,13 +161,38 @@ struct ContentView: View {
         }
     }
 
-    func recognize(_ url: URL) {
+
+    // 把音量放大再辨識（教室影片聲音通常太小）
+    func amplify(_ url: URL) -> URL {
+        guard let file = try? AVAudioFile(forReading: url) else { return url }
+        let fmt = file.processingFormat
+        guard let buf = AVAudioPCMBuffer(pcmFormat: fmt,
+              frameCapacity: AVAudioFrameCount(file.length)) else { return url }
+        do { try file.read(into: buf) } catch { return url }
+        if let ch = buf.floatChannelData {
+            for c in 0..<Int(fmt.channelCount) {
+                for i in 0..<Int(buf.frameLength) {
+                    ch[c][i] = max(-1, min(1, ch[c][i] * 6))
+                }
+            }
+        }
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("loud-\(UUID().uuidString).wav")
+        guard let w = try? AVAudioFile(forWriting: out, settings: fmt.settings) else { return url }
+        do { try w.write(from: buf) } catch { return url }
+        return out
+    }
+
+    func recognize(_ url: URL) { recognize(url, locales: ["zh-TW","zh-CN","en-US"]) }
+
+    func recognize(_ url: URL, locales: [String]) {
         DispatchQueue.main.async { status = "辨識中…" }
         SFSpeechRecognizer.requestAuthorization { auth in
             guard auth == .authorized else {
                 DispatchQueue.main.async { status = "沒給語音辨識權限" }; return
             }
-            let rec = SFSpeechRecognizer(locale: Locale(identifier: "zh-TW"))!
+            guard let first = locales.first,
+                  let rec = SFSpeechRecognizer(locale: Locale(identifier: first)) else { return }
             let req = SFSpeechURLRecognitionRequest(url: url)
             req.shouldReportPartialResults = true
             req.taskHint = .dictation
@@ -182,7 +207,12 @@ struct ContentView: View {
                             ? "完成，共 \(cues.count) 句。點顏色圈指定說話者。"
                             : "辨識中…已 \(cues.count) 句"
                     } else if let err, !got {
-                        status = "失敗：\(err.localizedDescription) code=\((err as NSError).code)（太吵/太遠/沒人說話會這樣）"
+                        if locales.count > 1 {
+                            status = "換語言再試（\(locales[1])）…"
+                            recognize(url, locales: Array(locales.dropFirst()))
+                        } else {
+                            status = "失敗 code=\((err as NSError).code)：這支影片的聲音辨識不到，換有人近距離清楚說話的影片試"
+                        }
                     }
                 }
             }
