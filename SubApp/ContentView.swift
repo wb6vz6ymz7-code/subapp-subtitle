@@ -177,9 +177,19 @@ struct ContentView: View {
               frameCapacity: AVAudioFrameCount(file.length)) else { return url }
         do { try file.read(into: buf) } catch { return url }
         if let ch = buf.floatChannelData {
+            // 先找峰值再放大到接近滿格，避免原本就大聲的影片被硬放大 6 倍削波失真
+            var peak: Float = 0
             for c in 0..<Int(fmt.channelCount) {
                 for i in 0..<Int(buf.frameLength) {
-                    ch[c][i] = max(-1, min(1, ch[c][i] * 6))
+                    peak = max(peak, abs(ch[c][i]))
+                }
+            }
+            let gain: Float = peak > 0.001 ? min(6, 0.89 / peak) : 1
+            if gain != 1 {
+                for c in 0..<Int(fmt.channelCount) {
+                    for i in 0..<Int(buf.frameLength) {
+                        ch[c][i] = max(-1, min(1, ch[c][i] * gain))
+                    }
                 }
             }
         }
@@ -197,7 +207,18 @@ struct ContentView: View {
             do {
                 let pipe = try await WhisperKit(WhisperKitConfig(model: model))
                 await MainActor.run { status = "Whisper 辨識中…" }
-                let opts = DecodingOptions(language: "zh", wordTimestamps: true)
+                // 自訂詞彙要用 promptTokens 餵給 Whisper，否則填了也沒作用；
+                // prompt 用繁體中文寫，順便讓輸出偏向繁體而不是簡體
+                let words = vocab.split(separator: "\n")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                var prompt = "以下是繁體中文的字幕。"
+                if !words.isEmpty {
+                    prompt += "會出現這些詞彙：" + words.joined(separator: "、") + "。"
+                }
+                let promptTokens = pipe.tokenizer?.encode(text: prompt)
+                let opts = DecodingOptions(language: "zh", skipSpecialTokens: true,
+                                           wordTimestamps: true, promptTokens: promptTokens)
                 let results = try await pipe.transcribe(audioPath: url.path, decodeOptions: opts)
                 let segs = results.flatMap(\.segments)
                 await MainActor.run {
