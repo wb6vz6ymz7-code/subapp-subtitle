@@ -55,6 +55,14 @@ struct ContentView: View {
     @State private var aspect = "原始"
     @State private var rotate90 = false
     @State private var flipH = false
+    @State private var extraClips: [URL] = []
+    @State private var extraItems: [PhotosPickerItem] = []
+    @State private var bgmURL: URL?
+    @State private var bgmVolume: Double = 0.5
+    @State private var pipItem: PhotosPickerItem?
+    @State private var pipURL: URL?
+    @State private var reverse = false
+    @State private var showBGM = false
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -160,6 +168,17 @@ struct ContentView: View {
                             Toggle("水平翻轉", isOn: $flipH)
                             TextField("標題文字（貼紙）", text: $overlayText)
                         }
+                        Section("拼接/音樂/畫中畫") {
+                            PhotosPicker(selection: $extraItems, matching: .videos) {
+                                Text("加入拼接片段（接在後面）已加 \(extraClips.count) 支")
+                            }
+                            Button(bgmURL == nil ? "選背景音樂" : "已選背景音樂（點換）") { showBGM = true }
+                            HStack { Text("音樂音量"); Slider(value: $bgmVolume, in: 0...1) }
+                            PhotosPicker(selection: $pipItem, matching: .videos) {
+                                Text(pipURL == nil ? "選畫中畫影片" : "已選畫中畫（點換）")
+                            }
+                            Toggle("倒放", isOn: $reverse)
+                        }
                         Button("匯出影片（剪輯+字幕+濾鏡）") { exportVideo() }
                         if let exportedURL { ShareLink("分享匯出影片", item: exportedURL) }
                     }
@@ -231,6 +250,34 @@ struct ContentView: View {
                     } else {
                         await MainActor.run { status = "讀不到相簿影片" }
                     }
+                }
+            }
+            .onChange(of: extraItems) { _, items in
+                Task { for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        let tmp = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("clip-\(UUID().uuidString).mov")
+                        try? data.write(to: tmp)
+                        await MainActor.run { extraClips.append(tmp) }
+                    }
+                } }
+            }
+            .onChange(of: pipItem) { _, item in
+                guard let item else { return }
+                Task { if let data = try? await item.loadTransferable(type: Data.self) {
+                    let tmp = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("pip-\(UUID().uuidString).mov")
+                    try? data.write(to: tmp)
+                    await MainActor.run { pipURL = tmp }
+                } }
+            }
+            .fileImporter(isPresented: $showBGM, allowedContentTypes: [.audio]) { r in
+                if case .success(let url) = r {
+                    _ = url.startAccessingSecurityScopedResource()
+                    let tmp = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("bgm.\(url.pathExtension)")
+                    try? FileManager.default.copyItem(at: url, to: tmp)
+                    bgmURL = tmp
                 }
             }
             .fileImporter(isPresented: $showPicker,
@@ -318,6 +365,40 @@ struct ContentView: View {
             }
             cursor = CMTimeAdd(cursor, scaled)
         }
+        // 拼接片段
+        for clip in extraClips {
+            let a = AVURLAsset(url: clip)
+            let r = CMTimeRange(start: .zero, duration: a.duration)
+            for type in [AVMediaType.video, .audio] {
+                if let src = a.tracks(withMediaType: type).first,
+                   let dst = comp.tracks(withMediaType: type).first {
+                    try? dst.insertTimeRange(r, of: src, at: cursor)
+                }
+            }
+            cursor = CMTimeAdd(cursor, a.duration)
+        }
+        // 背景音樂
+        if let bgmURL {
+            let a = AVURLAsset(url: bgmURL)
+            if let src = a.tracks(withMediaType: .audio).first,
+               let dst = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                let len = min(CMTimeGetSeconds(a.duration), CMTimeGetSeconds(comp.duration))
+                try? dst.insertTimeRange(CMTimeRange(start: .zero,
+                    duration: CMTime(seconds: len, preferredTimescale: 600)), of: src, at: .zero)
+            }
+        }
+        // 畫中畫
+        var pipTrack: AVMutableCompositionTrack?
+        if let pipURL {
+            let a = AVURLAsset(url: pipURL)
+            if let src = a.tracks(withMediaType: .video).first,
+               let dst = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                let len = min(CMTimeGetSeconds(a.duration), CMTimeGetSeconds(comp.duration))
+                try? dst.insertTimeRange(CMTimeRange(start: .zero,
+                    duration: CMTime(seconds: len, preferredTimescale: 600)), of: src, at: .zero)
+                pipTrack = dst
+            }
+        }
         guard let vtrack = comp.tracks(withMediaType: .video).first else { status = "沒有影像軌"; return }
         let size = vtrack.naturalSize
         let vc: AVMutableVideoComposition
@@ -356,6 +437,15 @@ struct ContentView: View {
                                        duration: CMTime(seconds: fadeOut, preferredTimescale: 600)))
         }
         inst.layerInstructions = [layerInst]
+        if let pipTrack {
+            let pipInst = AVMutableVideoCompositionLayerInstruction(assetTrack: pipTrack)
+            let ps = pipTrack.naturalSize
+            let scale = (abs(size.width) * 0.35) / max(abs(ps.width), 1)
+            pipInst.setTransform(CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(translationX: abs(size.width) * 0.62,
+                                                 y: abs(size.height) * 0.05)), at: .zero)
+            inst.layerInstructions.append(pipInst)
+        }
         if ciFilter() == nil { vc.instructions = [inst] }
         // 字幕圖層
         let parent = CALayer(); parent.frame = CGRect(origin: .zero, size: vc.renderSize)
@@ -403,7 +493,14 @@ struct ContentView: View {
             let mix = AVMutableAudioMix()
             let params = AVMutableAudioMixInputParameters(track: atrack)
             params.setVolume(Float(volume), at: .zero)
-            mix.inputParameters = [params]
+            var allParams = [params]
+            let audioTracks = comp.tracks(withMediaType: .audio)
+            if audioTracks.count > 1 {
+                let bp = AVMutableAudioMixInputParameters(track: audioTracks[1])
+                bp.setVolume(Float(bgmVolume), at: .zero)
+                allParams.append(bp)
+            }
+            mix.inputParameters = allParams
             exp.audioMix = mix
         }
         exp.outputURL = out; exp.outputFileType = .mp4; exp.videoComposition = vc
