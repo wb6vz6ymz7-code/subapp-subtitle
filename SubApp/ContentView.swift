@@ -36,7 +36,7 @@ struct ContentView: View {
     @State private var status = "選一個影片或音訊開始"
     @State private var showPicker = false
     @State private var photoItem: PhotosPickerItem?
-    @State private var model = "small"
+    @State private var model = "large-v3-v20240930_626MB"
     @State private var trimStart: Double = 0
     @State private var trimEnd: Double = 0
     @State private var duration: Double = 0
@@ -73,6 +73,7 @@ struct ContentView: View {
     @State private var zoomIn = false
     @State private var stickerItem: PhotosPickerItem?
     @State private var stickerImg: UIImage?
+    @State private var tab = "剪輯"
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -81,6 +82,50 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
+            VStack(spacing: 0) {
+                if let player {
+                    ZStack(alignment: .bottom) {
+                        VideoPlayer(player: player).frame(height: 260)
+                        if let cue = cues.first(where: { now >= $0.start && now <= $0.end }) {
+                            Text(cue.text)
+                                .font(.custom(fontName, size: fontSize * 0.8))
+                                .foregroundStyle(speakers[cue.speaker].color)
+                                .shadow(color: .black, radius: outline ? 2 : 0)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Color.black.opacity(bgOpacity))
+                                .cornerRadius(6).padding(.bottom, 30)
+                        }
+                    }.background(Color.black)
+                    // 時間軸
+                    VStack(spacing: 3) {
+                        if !thumbs.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 1) {
+                                    ForEach(Array(thumbs.enumerated()), id: \.offset) { i, img in
+                                        Image(uiImage: img).resizable().frame(width: 48, height: 34)
+                                            .onTapGesture { seek(duration * Double(i) / Double(max(thumbs.count-1,1))) }
+                                    }
+                                }
+                            }.frame(height: 36)
+                        }
+                        if !cues.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 2) {
+                                    ForEach(cues) { cue in
+                                        Text(cue.text).font(.caption2).lineLimit(1)
+                                            .padding(.horizontal, 5).padding(.vertical, 3)
+                                            .background(Color.yellow.opacity(0.9))
+                                            .foregroundStyle(.black).cornerRadius(3)
+                                            .frame(width: max(46, CGFloat(cue.end - cue.start) * 36))
+                                            .onTapGesture { seek(cue.start) }
+                                    }
+                                }
+                            }.frame(height: 24)
+                        }
+                        Text("\(fmt(now)) / \(fmt(duration))  \(status)")
+                            .font(.caption2).foregroundStyle(.gray).lineLimit(1)
+                    }.padding(.vertical, 4).background(Color(white: 0.08))
+                }
             Form {
                 Section("MCP Server") {
                     Toggle("開啟 MCP（port 8765）", isOn: Binding(
@@ -269,7 +314,28 @@ struct ContentView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(white: 0.1))
+            // 剪映式底部工具列
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 22) {
+                    ForEach([("scissors","剪輯"),("captions.bubble","字幕"),("music.note","音頻"),
+                             ("camera.filters","濾鏡"),("wand.and.stars","特效"),
+                             ("person.crop.rectangle","去背"),("gearshape","設定")], id: \.1) { it in
+                        Button { tab = it.1 } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: it.0).font(.title3)
+                                Text(it.1).font(.caption2)
+                            }.foregroundStyle(tab == it.1 ? Color.yellow : Color.white)
+                        }
+                    }
+                }.padding(.horizontal, 18).padding(.vertical, 8)
+            }.background(Color.black)
+            }
+            .background(Color.black)
+            .preferredColorScheme(.dark)
             .navigationTitle("字幕君")
+            .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 mcp.statusProvider = { status + " 字幕" + String(cues.count) + "句 " + cues.map(\.text).joined(separator: " / ") }
                 mcp.commandHandler = { name, args in
@@ -747,8 +813,7 @@ struct ContentView: View {
                     prompt += "會出現這些詞彙：" + words.joined(separator: "、") + "。"
                 }
                 let promptTokens = pipe.tokenizer?.encode(text: prompt)
-                let opts = DecodingOptions(language: "zh", skipSpecialTokens: true,
-                                           wordTimestamps: true, promptTokens: promptTokens)
+                let opts = DecodingOptions(temperature: 0, language: "zh", usePrefillPrompt: true, skipSpecialTokens: true, wordTimestamps: true, promptTokens: promptTokens, compressionRatioThreshold: 2.4, logProbThreshold: -1.0, noSpeechThreshold: 0.6)
                 let results = try await pipe.transcribe(audioPath: url.path, decodeOptions: opts)
                 let segs = results.flatMap(\.segments)
                 await MainActor.run {
