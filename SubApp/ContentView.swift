@@ -36,7 +36,7 @@ struct ContentView: View {
     @State private var status = "選一個影片或音訊開始"
     @State private var showPicker = false
     @State private var photoItem: PhotosPickerItem?
-    @State private var model = "large-v3-v20240930_626MB"
+    @State private var model = "breeze"
     @State private var trimStart: Double = 0
     @State private var trimEnd: Double = 0
     @State private var duration: Double = 0
@@ -142,6 +142,7 @@ struct ContentView: View {
                         Text("base 快").tag("base")
                         Text("small 準").tag("small")
                         Text("large-v3 最準 626MB").tag("large-v3-v20240930_626MB")
+                        Text("Breeze 台灣口音 約1GB").tag("breeze")
                     }
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                     if let player {
@@ -261,7 +262,7 @@ struct ContentView: View {
                         if let exportedURL { ShareLink("分享匯出影片", item: exportedURL) }
                     }
                 }
-                Section("自訂詞彙（人名、專有名詞，一行一個）") {
+                Section("詞庫（一行一個；自動修正寫 錯字=正確）") {
                     TextEditor(text: $vocab).frame(height: 70)
                 }
                 Section("字幕樣式") {
@@ -801,7 +802,10 @@ struct ContentView: View {
         Task {
             await MainActor.run { status = "下載/載入 Whisper 模型（第一次要下載，small 約 240MB）…" }
             do {
-                let pipe = try await WhisperKit(WhisperKitConfig(model: model))
+                let pipe = model == "breeze"
+                    ? try await WhisperKit(WhisperKitConfig(
+                        modelRepo: "fredchu/breeze-asr-25-whisperkit-coreml"))
+                    : try await WhisperKit(WhisperKitConfig(model: model))
                 await MainActor.run { status = "Whisper 辨識中…" }
                 // 自訂詞彙要用 promptTokens 餵給 Whisper，否則填了也沒作用；
                 // prompt 用繁體中文寫，順便讓輸出偏向繁體而不是簡體
@@ -817,8 +821,15 @@ struct ContentView: View {
                 let results = try await pipe.transcribe(audioPath: url.path, decodeOptions: opts)
                 let segs = results.flatMap(\.segments)
                 await MainActor.run {
-                    cues = segs.map { Cue(start: Double($0.start), end: Double($0.end),
-                        text: $0.text.trimmingCharacters(in: .whitespaces)) }
+                    let fixes = vocab.split(separator: "\n").compactMap { line -> (String,String)? in
+                        let parts = line.split(separator: "=")
+                        return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
+                    }
+                    cues = segs.map { seg in
+                        var t = seg.text.trimmingCharacters(in: .whitespaces)
+                        for (wrong, right) in fixes { t = t.replacingOccurrences(of: wrong, with: right) }
+                        return Cue(start: Double(seg.start), end: Double(seg.end), text: t)
+                    }
                         .filter { !$0.text.isEmpty }
                     status = cues.isEmpty ? "Whisper 也聽不到人聲" : "完成，共 \(cues.count) 句。點顏色圈指定說話者。"
                 }
