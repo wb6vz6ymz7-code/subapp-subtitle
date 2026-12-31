@@ -3,6 +3,7 @@ import AVFoundation
 import AVKit
 import Speech
 import UniformTypeIdentifiers
+import PhotosUI
 
 struct Cue: Identifiable {
     let id = UUID()
@@ -32,6 +33,7 @@ struct ContentView: View {
     @State private var bgOpacity: Double = 0.45
     @State private var status = "選一個影片或音訊開始"
     @State private var showPicker = false
+    @State private var photoItem: PhotosPickerItem?
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -42,7 +44,10 @@ struct ContentView: View {
         NavigationStack {
             Form {
                 Section("檔案") {
-                    Button("選擇影片／音訊") { showPicker = true }
+                    PhotosPicker(selection: $photoItem, matching: .videos) {
+                        Text("從相簿選影片")
+                    }
+                    Button("從檔案選影片／音訊") { showPicker = true }
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                     if let player { VideoPlayer(player: player).frame(height: 220) }
                 }
@@ -99,6 +104,21 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("字幕君")
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                status = "讀取相簿影片…"
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "mov"
+                        let tmp = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("picked.\(ext)")
+                        try? data.write(to: tmp)
+                        await MainActor.run { start(tmp) }
+                    } else {
+                        await MainActor.run { status = "讀不到相簿影片" }
+                    }
+                }
+            }
             .fileImporter(isPresented: $showPicker,
                           allowedContentTypes: [.movie, .audio]) { r in
                 if case .success(let url) = r { start(url) }
@@ -112,6 +132,10 @@ struct ContentView: View {
 
     func start(_ url: URL) {
         _ = url.startAccessingSecurityScopedResource()
+        let local = FileManager.default.temporaryDirectory
+            .appendingPathComponent("input-\(UUID().uuidString).\(url.pathExtension.isEmpty ? "mp4" : url.pathExtension)")
+        try? FileManager.default.copyItem(at: url, to: local)
+        let url = FileManager.default.fileExists(atPath: local.path) ? local : url
         mediaURL = url
         player = AVPlayer(url: url)
         status = "抽音軌中…"
@@ -158,7 +182,7 @@ struct ContentView: View {
                             ? "完成，共 \(cues.count) 句。點顏色圈指定說話者。"
                             : "辨識中…已 \(cues.count) 句"
                     } else if let err, !got {
-                        status = "失敗：\(err.localizedDescription)（影片太吵/太遠會辨識不到，換近一點的試試）"
+                        status = "失敗：\(err.localizedDescription) code=\((err as NSError).code)（太吵/太遠/沒人說話會這樣）"
                     }
                 }
             }
