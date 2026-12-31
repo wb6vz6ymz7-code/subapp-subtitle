@@ -1,5 +1,7 @@
 name: build-ipa
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: macos-latest
@@ -11,7 +13,10 @@ jobs:
         run: xcodegen generate
       - name: Build unsigned
         run: |
-          xcodebuild -project SubApp.xcodeproj -scheme SubApp -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -derivedDataPath build build
+          xcodebuild -project SubApp.xcodeproj -scheme SubApp -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -derivedDataPath build build
       - name: Package IPA
         run: |
           mkdir -p Payload
@@ -21,3 +26,9 @@ jobs:
         with:
           name: SubApp-unsigned-ipa
           path: SubApp-unsigned.ipa
+      - name: Publish IPA to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: SubApp latest
+          files: SubApp-unsigned.ipa
