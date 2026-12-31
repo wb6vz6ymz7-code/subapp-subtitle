@@ -46,6 +46,15 @@ struct ContentView: View {
     @State private var speed: Double = 1
     @State private var volume: Double = 1
     @State private var filterName = "無"
+    @State private var brightness: Double = 0
+    @State private var contrast: Double = 1
+    @State private var saturation: Double = 1
+    @State private var fadeIn: Double = 0
+    @State private var fadeOut: Double = 0
+    @State private var overlayText = ""
+    @State private var aspect = "原始"
+    @State private var rotate90 = false
+    @State private var flipH = false
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -97,6 +106,27 @@ struct ContentView: View {
                                 }
                             }.frame(height: 44)
                         }
+                        if !cues.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 3) {
+                                    ForEach(cues) { cue in
+                                        Text(cue.text).font(.caption2).lineLimit(1)
+                                            .padding(.horizontal, 6).padding(.vertical, 4)
+                                            .background(speakers[cue.speaker].color.opacity(0.85))
+                                            .foregroundStyle(.black).cornerRadius(4)
+                                            .frame(width: max(50, CGFloat(cue.end - cue.start) * 40))
+                                            .onTapGesture { seek(cue.start) }
+                                    }
+                                }
+                            }
+                            Text("↑ 字幕軌（點跳到那句）").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 18) {
+                            ForEach([("scissors","分割"),("textformat","文字"),("music.note","音頻"),
+                                     ("wand.and.stars","特效"),("camera.filters","濾鏡"),("crop","比例")], id: \.1) { it in
+                                VStack { Image(systemName: it.0); Text(it.1).font(.caption2) }
+                            }
+                        }
                         HStack {
                             Button("✂️ 在目前位置分割") { splitAtNow() }
                             Button("重置片段") { segments = [] }
@@ -114,6 +144,21 @@ struct ContentView: View {
                             Slider(value: $volume, in: 0...2) }
                         Picker("濾鏡", selection: $filterName) {
                             ForEach(["無","鮮豔","黑白","暖色","冷色","褪色"], id: \.self) { Text($0).tag($0) }
+                        }
+                        Section("調色") {
+                            HStack { Text("亮度"); Slider(value: $brightness, in: -0.5...0.5) }
+                            HStack { Text("對比"); Slider(value: $contrast, in: 0.5...1.5) }
+                            HStack { Text("飽和"); Slider(value: $saturation, in: 0...2) }
+                        }
+                        Section("轉場/畫面") {
+                            HStack { Text("淡入秒"); Slider(value: $fadeIn, in: 0...3) }
+                            HStack { Text("淡出秒"); Slider(value: $fadeOut, in: 0...3) }
+                            Picker("比例", selection: $aspect) {
+                                ForEach(["原始","9:16","16:9","1:1","4:3"], id: \.self) { Text($0).tag($0) }
+                            }
+                            Toggle("旋轉90度", isOn: $rotate90)
+                            Toggle("水平翻轉", isOn: $flipH)
+                            TextField("標題文字（貼紙）", text: $overlayText)
                         }
                         Button("匯出影片（剪輯+字幕+濾鏡）") { exportVideo() }
                         if let exportedURL { ShareLink("分享匯出影片", item: exportedURL) }
@@ -218,6 +263,13 @@ struct ContentView: View {
         thumbs = []
     }
     func ciFilter() -> CIFilter? {
+        if brightness != 0 || contrast != 1 || saturation != 1 {
+            let f = CIFilter(name: "CIColorControls")
+            f?.setValue(brightness, forKey: kCIInputBrightnessKey)
+            f?.setValue(contrast, forKey: kCIInputContrastKey)
+            f?.setValue(saturation, forKey: kCIInputSaturationKey)
+            return f
+        }
         switch filterName {
         case "鮮豔": let f = CIFilter(name: "CIColorControls")
             f?.setValue(1.4, forKey: kCIInputSaturationKey); return f
@@ -277,12 +329,32 @@ struct ContentView: View {
         } else {
             vc = AVMutableVideoComposition()
         }
-        vc.renderSize = CGSize(width: abs(size.width), height: abs(size.height))
+        var rs = CGSize(width: abs(size.width), height: abs(size.height))
+        if rotate90 { rs = CGSize(width: rs.height, height: rs.width) }
+        switch aspect {
+        case "9:16": rs = CGSize(width: rs.height * 9 / 16, height: rs.height)
+        case "16:9": rs = CGSize(width: rs.width, height: rs.width * 9 / 16)
+        case "1:1": let m = min(rs.width, rs.height); rs = CGSize(width: m, height: m)
+        case "4:3": rs = CGSize(width: rs.height * 4 / 3, height: rs.height)
+        default: break
+        }
+        vc.renderSize = rs
         vc.frameDuration = CMTime(value: 1, timescale: 30)
         let inst = AVMutableVideoCompositionInstruction()
         inst.timeRange = CMTimeRange(start: .zero, duration: comp.duration)
         let layerInst = AVMutableVideoCompositionLayerInstruction(assetTrack: vtrack)
-        layerInst.setTransform(vtrack.preferredTransform, at: .zero)
+        var tr = vtrack.preferredTransform
+        if flipH { tr = tr.concatenating(CGAffineTransform(scaleX: -1, y: 1)) }
+        if rotate90 { tr = tr.concatenating(CGAffineTransform(rotationAngle: .pi / 2)) }
+        layerInst.setTransform(tr, at: .zero)
+        if fadeIn > 0 { layerInst.setOpacityRamp(fromStartOpacity: 0, toEndOpacity: 1,
+            timeRange: CMTimeRange(start: .zero, duration: CMTime(seconds: fadeIn, preferredTimescale: 600))) }
+        if fadeOut > 0 {
+            let d = CMTimeGetSeconds(comp.duration)
+            layerInst.setOpacityRamp(fromStartOpacity: 1, toEndOpacity: 0,
+                timeRange: CMTimeRange(start: CMTime(seconds: max(d - fadeOut, 0), preferredTimescale: 600),
+                                       duration: CMTime(seconds: fadeOut, preferredTimescale: 600)))
+        }
         inst.layerInstructions = [layerInst]
         if ciFilter() == nil { vc.instructions = [inst] }
         // 字幕圖層
@@ -307,6 +379,18 @@ struct ContentView: View {
             tl.beginTime = AVCoreAnimationBeginTimeAtZero + max(cue.start - trimStart, 0)
             tl.duration = min(cue.end, trimEnd) - max(cue.start, trimStart)
             tl.fillMode = .forwards
+            parent.addSublayer(tl)
+        }
+        if !overlayText.isEmpty {
+            let tl = CATextLayer()
+            tl.string = overlayText
+            tl.fontSize = 64; tl.alignmentMode = .center
+            tl.foregroundColor = UIColor.white.cgColor
+            tl.shadowColor = UIColor.black.cgColor; tl.shadowOpacity = 1; tl.shadowRadius = 4
+            tl.frame = CGRect(x: 0, y: vc.renderSize.height * 0.85,
+                              width: vc.renderSize.width, height: 90)
+            tl.beginTime = AVCoreAnimationBeginTimeAtZero
+            tl.duration = CMTimeGetSeconds(comp.duration)
             parent.addSublayer(tl)
         }
         vc.animationTool = AVVideoCompositionCoreAnimationTool(
