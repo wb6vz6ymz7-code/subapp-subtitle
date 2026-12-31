@@ -827,7 +827,7 @@ struct ContentView: View {
                     prompt += "會出現這些詞彙：" + words.joined(separator: "、") + "。"
                 }
                 let promptTokens = pipe.tokenizer?.encode(text: prompt)
-                let opts = DecodingOptions(temperature: 0, language: "zh", usePrefillPrompt: true, skipSpecialTokens: true, wordTimestamps: true, promptTokens: promptTokens, compressionRatioThreshold: 2.4, logProbThreshold: -1.0, noSpeechThreshold: 0.6)
+                let opts = DecodingOptions(language: "zh", temperature: 0, usePrefillPrompt: true, skipSpecialTokens: true, wordTimestamps: true, promptTokens: promptTokens)
                 let results = try await pipe.transcribe(audioPath: url.path, decodeOptions: opts)
                 let segs = results.flatMap(\.segments)
                 await MainActor.run {
