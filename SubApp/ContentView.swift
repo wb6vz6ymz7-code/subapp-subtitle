@@ -36,6 +36,11 @@ struct ContentView: View {
     @State private var showPicker = false
     @State private var photoItem: PhotosPickerItem?
     @State private var model = "small"
+    @State private var trimStart: Double = 0
+    @State private var trimEnd: Double = 0
+    @State private var duration: Double = 0
+    @State private var now: Double = 0
+    @State private var exportedURL: URL?
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -56,7 +61,26 @@ struct ContentView: View {
                         Text("large-v3 最準 626MB").tag("large-v3-v20240930_626MB")
                     }
                     Text(status).font(.footnote).foregroundStyle(.secondary)
-                    if let player { VideoPlayer(player: player).frame(height: 220) }
+                    if let player {
+                        ZStack(alignment: .bottom) {
+                            VideoPlayer(player: player).frame(height: 220)
+                            if let cue = cues.first(where: { now >= $0.start && now <= $0.end }) {
+                                Text(cue.text)
+                                    .font(.custom(fontName, size: fontSize * 0.8))
+                                    .foregroundStyle(speakers[cue.speaker].color)
+                                    .shadow(color: .black, radius: outline ? 2 : 0)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color.black.opacity(bgOpacity))
+                                    .cornerRadius(6).padding(.bottom, 28)
+                            }
+                        }
+                        HStack { Text("剪輯起點 \(fmt(trimStart))")
+                            Slider(value: $trimStart, in: 0...max(duration, 0.1)) { _ in seek(trimStart) } }
+                        HStack { Text("剪輯終點 \(fmt(trimEnd))")
+                            Slider(value: $trimEnd, in: 0...max(duration, 0.1)) { _ in seek(trimEnd) } }
+                        Button("匯出剪輯+燒錄字幕影片") { exportVideo() }
+                        if let exportedURL { ShareLink("分享匯出影片", item: exportedURL) }
+                    }
                 }
                 Section("自訂詞彙（人名、專有名詞，一行一個）") {
                     TextEditor(text: $vocab).frame(height: 70)
@@ -98,6 +122,7 @@ struct ContentView: View {
                                 Text("\(fmt(cue.start)) → \(fmt(cue.end)) · \(speakers[cue.speaker].name)")
                                     .font(.caption).foregroundStyle(.secondary)
                                 TextField("字幕", text: $cue.text, axis: .vertical)
+                                    .onTapGesture { seek(cue.start) }
                                     .foregroundStyle(speakers[cue.speaker].color)
                             }
                         }
@@ -133,6 +158,79 @@ struct ContentView: View {
         }
     }
 
+
+    func seek(_ t: Double) {
+        player?.seek(to: CMTime(seconds: t, preferredTimescale: 600),
+                     toleranceBefore: .zero, toleranceAfter: .zero)
+        now = t
+    }
+
+    // 匯出：剪輯範圍 + 字幕燒進畫面（依說話者顏色/樣式）
+    func exportVideo() {
+        guard let mediaURL else { return }
+        status = "匯出影片中…"
+        let asset = AVURLAsset(url: mediaURL)
+        let comp = AVMutableComposition()
+        let range = CMTimeRange(start: CMTime(seconds: trimStart, preferredTimescale: 600),
+                                end: CMTime(seconds: max(trimEnd, trimStart + 0.1), preferredTimescale: 600))
+        for type in [AVMediaType.video, .audio] {
+            if let src = asset.tracks(withMediaType: type).first,
+               let dst = comp.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                try? dst.insertTimeRange(range, of: src, at: .zero)
+                if type == .video { dst.preferredTransform = src.preferredTransform }
+            }
+        }
+        guard let vtrack = comp.tracks(withMediaType: .video).first else { status = "沒有影像軌"; return }
+        let size = vtrack.naturalSize
+        let vc = AVMutableVideoComposition()
+        vc.renderSize = CGSize(width: abs(size.width), height: abs(size.height))
+        vc.frameDuration = CMTime(value: 1, timescale: 30)
+        let inst = AVMutableVideoCompositionInstruction()
+        inst.timeRange = CMTimeRange(start: .zero, duration: comp.duration)
+        let layerInst = AVMutableVideoCompositionLayerInstruction(assetTrack: vtrack)
+        layerInst.setTransform(vtrack.preferredTransform, at: .zero)
+        inst.layerInstructions = [layerInst]
+        vc.instructions = [inst]
+        // 字幕圖層
+        let parent = CALayer(); parent.frame = CGRect(origin: .zero, size: vc.renderSize)
+        let videoLayer = CALayer(); videoLayer.frame = parent.frame
+        parent.addSublayer(videoLayer)
+        for cue in cues where cue.end > trimStart && cue.start < trimEnd {
+            let tl = CATextLayer()
+            tl.string = cue.text
+            tl.font = CTFontCreateWithName(fontName as CFString, fontSize * 2, nil)
+            tl.fontSize = fontSize * 2
+            tl.alignmentMode = .center
+            tl.isWrapped = true
+            tl.foregroundColor = UIColor(speakers[cue.speaker].color).cgColor
+            tl.backgroundColor = UIColor.black.withAlphaComponent(bgOpacity).cgColor
+            tl.shadowColor = UIColor.black.cgColor
+            tl.shadowOpacity = outline ? 1 : 0
+            tl.shadowRadius = 3
+            let w = vc.renderSize.width * 0.9
+            tl.frame = CGRect(x: (vc.renderSize.width - w) / 2, y: vc.renderSize.height * 0.06,
+                              width: w, height: fontSize * 3)
+            tl.beginTime = AVCoreAnimationBeginTimeAtZero + max(cue.start - trimStart, 0)
+            tl.duration = min(cue.end, trimEnd) - max(cue.start, trimStart)
+            tl.isRemovedOnCompletion = false
+            tl.fillMode = .forwards
+            parent.addSublayer(tl)
+        }
+        vc.animationTool = AVVideoCompositionCoreAnimationTool(
+            postProcessingAsVideoLayer: videoLayer, in: parent)
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("edited-\(UUID().uuidString).mp4")
+        guard let exp = AVAssetExportSession(asset: comp,
+              presetName: AVAssetExportPresetHighestQuality) else { return }
+        exp.outputURL = out; exp.outputFileType = .mp4; exp.videoComposition = vc
+        exp.exportAsynchronously {
+            DispatchQueue.main.async {
+                if exp.status == .completed { exportedURL = out; status = "匯出完成" }
+                else { status = "匯出失敗：\(exp.error?.localizedDescription ?? "")" }
+            }
+        }
+    }
+
     func fmt(_ t: Double) -> String {
         String(format: "%02d:%05.2f", Int(t)/60, t.truncatingRemainder(dividingBy: 60))
     }
@@ -145,6 +243,11 @@ struct ContentView: View {
         let url = FileManager.default.fileExists(atPath: local.path) ? local : url
         mediaURL = url
         player = AVPlayer(url: url)
+        let asset = AVURLAsset(url: url)
+        duration = CMTimeGetSeconds(asset.duration)
+        trimStart = 0; trimEnd = duration
+        player?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+                                       queue: .main) { t in now = CMTimeGetSeconds(t) }
         status = "抽音軌中…"
         extractAudio(url) { audioURL in
             guard let audioURL else {
