@@ -83,6 +83,16 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if player == nil {
+                    VStack(spacing: 10) {
+                        Text("把影片放進來，自動變成繁體中文字幕")
+                            .font(.title3.bold()).multilineTextAlignment(.center)
+                        Text("影片不會上傳，辨識都在你的手機上")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Image(systemName: "film.stack").font(.system(size: 44))
+                            .foregroundStyle(.orange)
+                    }.padding(.vertical, 22).padding(.horizontal)
+                }
                 if let player {
                     ZStack(alignment: .bottom) {
                         VideoPlayer(player: player).frame(height: 260)
@@ -95,7 +105,7 @@ struct ContentView: View {
                                 .background(Color.black.opacity(bgOpacity))
                                 .cornerRadius(6).padding(.bottom, 30)
                         }
-                    }.background(Color.black)
+                    }.background(Color.white)
                     // 時間軸
                     VStack(spacing: 3) {
                         if !thumbs.isEmpty {
@@ -124,7 +134,7 @@ struct ContentView: View {
                         }
                         Text("\(fmt(now)) / \(fmt(duration))  \(status)")
                             .font(.caption2).foregroundStyle(.gray).lineLimit(1)
-                    }.padding(.vertical, 4).background(Color(white: 0.08))
+                    }.padding(.vertical, 4).background(Color(white: 0.95))
                 }
             Form {
                 Section("MCP Server") {
@@ -316,7 +326,7 @@ struct ContentView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Color(white: 0.1))
+            .background(Color(white: 0.97))
             // 剪映式底部工具列
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 22) {
@@ -327,15 +337,15 @@ struct ContentView: View {
                             VStack(spacing: 3) {
                                 Image(systemName: it.0).font(.title3)
                                 Text(it.1).font(.caption2)
-                            }.foregroundStyle(tab == it.1 ? Color.yellow : Color.white)
+                            }.foregroundStyle(tab == it.1 ? Color.orange : Color.gray)
                         }
                     }
                 }.padding(.horizontal, 18).padding(.vertical, 8)
-            }.background(Color.black)
+            }.background(Color.white)
             }
-            .background(Color.black)
-            .preferredColorScheme(.dark)
-            .navigationTitle("字幕君")
+            .background(Color(white: 0.97))
+            .preferredColorScheme(.light)
+            .navigationTitle("你說啥？自動字幕")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 mcp.statusProvider = { status + " 字幕" + String(cues.count) + "句 " + cues.map(\.text).joined(separator: " / ") }
