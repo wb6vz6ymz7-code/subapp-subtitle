@@ -67,6 +67,12 @@ struct ContentView: View {
     @StateObject private var mcp = MCPServer()
     @State private var bgMode = "無"
     @State private var bgColor: Color = .black
+    @State private var sharpen: Double = 0
+    @State private var beauty: Double = 0
+    @State private var shake = false
+    @State private var zoomIn = false
+    @State private var stickerItem: PhotosPickerItem?
+    @State private var stickerImg: UIImage?
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -197,6 +203,15 @@ struct ContentView: View {
                             Text("人物去背不用綠幕，AI 分割人物；匯出會比較慢")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
+                        Section("特效/美顏") {
+                            HStack { Text("銳化"); Slider(value: $sharpen, in: 0...2) }
+                            HStack { Text("磨皮美顏"); Slider(value: $beauty, in: 0...1) }
+                            Toggle("抖動特效", isOn: $shake)
+                            Toggle("緩慢放大（關鍵幀）", isOn: $zoomIn)
+                            PhotosPicker(selection: $stickerItem, matching: .images) {
+                                Text(stickerImg == nil ? "選貼紙圖片" : "已選貼紙（點換）")
+                            }
+                        }
                         Button("匯出影片（剪輯+字幕+濾鏡）") { exportVideo() }
                         if let exportedURL { ShareLink("分享匯出影片", item: exportedURL) }
                     }
@@ -305,6 +320,11 @@ struct ContentView: View {
                         .appendingPathComponent("pip-\(UUID().uuidString).mov")
                     try? data.write(to: tmp)
                     await MainActor.run { pipURL = tmp }
+                } }
+            }
+            .onChange(of: stickerItem) { _, item in
+                Task { if let data = try? await item?.loadTransferable(type: Data.self) {
+                    await MainActor.run { stickerImg = UIImage(data: data) }
                 } }
             }
             .fileImporter(isPresented: $showBGM, allowedContentTypes: [.audio]) { r in
@@ -472,8 +492,10 @@ struct ContentView: View {
         guard let vtrack = comp.tracks(withMediaType: .video).first else { status = "沒有影像軌"; return }
         let size = vtrack.naturalSize
         let vc: AVMutableVideoComposition
-        if ciFilter() != nil || bgMode != "無" {
+        if ciFilter() != nil || bgMode != "無" || sharpen > 0 || beauty > 0 || shake || zoomIn {
             let mode = bgMode; let bg = CIColor(color: UIColor(bgColor))
+            let sharpenVal = sharpen; let beautyVal = beauty
+            let shakeOn = shake; let zoomOn = zoomIn
             let f = ciFilter()
             vc = AVMutableVideoComposition(asset: comp) { req in
                 var img = req.sourceImage
@@ -485,6 +507,39 @@ struct ContentView: View {
                 if let f {
                     f.setValue(img, forKey: kCIInputImageKey)
                     img = f.outputImage ?? img
+                }
+                if sharpenVal > 0 {
+                    let sf = CIFilter(name: "CISharpenLuminance")
+                    sf?.setValue(img, forKey: kCIInputImageKey)
+                    sf?.setValue(sharpenVal, forKey: kCIInputSharpnessKey)
+                    img = sf?.outputImage ?? img
+                }
+                if beautyVal > 0 {
+                    let blur = CIFilter(name: "CIGaussianBlur")
+                    blur?.setValue(img, forKey: kCIInputImageKey)
+                    blur?.setValue(8.0, forKey: kCIInputRadiusKey)
+                    if let blurred = blur?.outputImage {
+                        let blend = CIFilter(name: "CIDissolveTransition")
+                        blend?.setValue(img, forKey: kCIInputImageKey)
+                        blend?.setValue(blurred.cropped(to: img.extent), forKey: kCIInputTargetImageKey)
+                        blend?.setValue(beautyVal * 0.6, forKey: kCIInputTimeKey)
+                        img = blend?.outputImage?.cropped(to: img.extent) ?? img
+                    }
+                }
+                if shakeOn {
+                    let t = req.compositionTime.seconds
+                    let dx = sin(t * 40) * 12, dy = cos(t * 47) * 12
+                    img = img.transformed(by: CGAffineTransform(translationX: dx, y: dy))
+                        .cropped(to: req.sourceImage.extent)
+                }
+                if zoomOn {
+                    let total = max(req.compositionTime.seconds, 0)
+                    let scale = 1.0 + min(total * 0.02, 0.3)
+                    let c = req.sourceImage.extent
+                    img = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale)
+                        .concatenating(CGAffineTransform(
+                            translationX: c.width * (1 - scale) / 2,
+                            y: c.height * (1 - scale) / 2))).cropped(to: c)
                 }
                 req.finish(with: img, context: nil)
             }
@@ -527,7 +582,7 @@ struct ContentView: View {
                                                  y: abs(size.height) * 0.05)), at: .zero)
             inst.layerInstructions.append(pipInst)
         }
-        if ciFilter() == nil && bgMode == "無" { vc.instructions = [inst] }
+        if ciFilter() == nil && bgMode == "無" && sharpen == 0 && beauty == 0 && !shake && !zoomIn { vc.instructions = [inst] }
         // 字幕圖層
         let parent = CALayer(); parent.frame = CGRect(origin: .zero, size: vc.renderSize)
         let videoLayer = CALayer(); videoLayer.frame = parent.frame
@@ -563,6 +618,15 @@ struct ContentView: View {
             tl.beginTime = AVCoreAnimationBeginTimeAtZero
             tl.duration = CMTimeGetSeconds(comp.duration)
             parent.addSublayer(tl)
+        }
+        if let stickerImg {
+            let sl = CALayer()
+            sl.contents = stickerImg.cgImage
+            sl.frame = CGRect(x: vc.renderSize.width * 0.72, y: vc.renderSize.height * 0.72,
+                              width: vc.renderSize.width * 0.24, height: vc.renderSize.width * 0.24)
+            sl.beginTime = AVCoreAnimationBeginTimeAtZero
+            sl.duration = CMTimeGetSeconds(comp.duration)
+            parent.addSublayer(sl)
         }
         vc.animationTool = AVVideoCompositionCoreAnimationTool(
             postProcessingAsVideoLayer: videoLayer, in: parent)
