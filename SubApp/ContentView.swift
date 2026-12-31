@@ -4,6 +4,7 @@ import AVKit
 import Speech
 import UniformTypeIdentifiers
 import PhotosUI
+import WhisperKit
 
 struct Cue: Identifiable {
     let id = UUID()
@@ -34,6 +35,7 @@ struct ContentView: View {
     @State private var status = "選一個影片或音訊開始"
     @State private var showPicker = false
     @State private var photoItem: PhotosPickerItem?
+    @State private var model = "small"
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -48,6 +50,11 @@ struct ContentView: View {
                         Text("從相簿選影片")
                     }
                     Button("從檔案選影片／音訊") { showPicker = true }
+                    Picker("辨識模型（越大越準越慢）", selection: $model) {
+                        Text("base 快").tag("base")
+                        Text("small 準").tag("small")
+                        Text("large-v3 最準 626MB").tag("large-v3-v20240930_626MB")
+                    }
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                     if let player { VideoPlayer(player: player).frame(height: 220) }
                 }
@@ -143,7 +150,7 @@ struct ContentView: View {
             guard let audioURL else {
                 DispatchQueue.main.async { status = "這個檔案沒有音軌" }; return
             }
-            recognize(amplify(audioURL))
+            whisper(amplify(audioURL))
         }
     }
 
@@ -181,6 +188,29 @@ struct ContentView: View {
         guard let w = try? AVAudioFile(forWriting: out, settings: fmt.settings) else { return url }
         do { try w.write(from: buf) } catch { return url }
         return out
+    }
+
+
+    func whisper(_ url: URL) {
+        Task {
+            await MainActor.run { status = "下載/載入 Whisper 模型（第一次要下載，small 約 240MB）…" }
+            do {
+                let pipe = try await WhisperKit(WhisperKitConfig(model: model))
+                await MainActor.run { status = "Whisper 辨識中…" }
+                let opts = DecodingOptions(language: "zh", wordTimestamps: true)
+                let results = try await pipe.transcribe(audioPath: url.path, decodeOptions: opts)
+                let segs = results.flatMap(\.segments)
+                await MainActor.run {
+                    cues = segs.map { Cue(start: Double($0.start), end: Double($0.end),
+                        text: $0.text.trimmingCharacters(in: .whitespaces)) }
+                        .filter { !$0.text.isEmpty }
+                    status = cues.isEmpty ? "Whisper 也聽不到人聲" : "完成，共 \(cues.count) 句。點顏色圈指定說話者。"
+                }
+            } catch {
+                await MainActor.run { status = "Whisper 失敗：\(error.localizedDescription)，改用內建辨識…" }
+                recognize(url)
+            }
+        }
     }
 
     func recognize(_ url: URL) { recognize(url, locales: ["zh-TW","zh-CN","en-US"]) }
