@@ -1,12 +1,18 @@
 name: SubApp
 options:
   bundleIdPrefix: com.zizai
+packages:
+  WhisperKit:
+    url: https://github.com/argmaxinc/WhisperKit
+    from: 0.9.0
 targets:
   SubApp:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
     sources: [SubApp]
+    dependencies:
+      - package: WhisperKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zizai.subapp
