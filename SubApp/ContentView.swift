@@ -1,5 +1,7 @@
 import SwiftUI
 import AVFoundation
+import AVKit
+
 import Speech
 import UniformTypeIdentifiers
 
