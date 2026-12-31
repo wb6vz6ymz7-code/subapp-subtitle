@@ -87,7 +87,7 @@ struct ContentView: View {
                     VStack(spacing: 10) {
                         Text("把影片放進來，自動變成繁體中文字幕")
                             .font(.title3.bold()).multilineTextAlignment(.center)
-                        Text("影片不會上傳，辨識都在你的手機上")
+                        Text("影片不會上傳，辨識都在你的手機上 · v2026.12.31 Breeze版")
                             .font(.footnote).foregroundStyle(.secondary)
                         Image(systemName: "film.stack").font(.system(size: 44))
                             .foregroundStyle(.orange)
