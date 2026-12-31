@@ -212,7 +212,6 @@ struct ContentView: View {
                               width: w, height: fontSize * 3)
             tl.beginTime = AVCoreAnimationBeginTimeAtZero + max(cue.start - trimStart, 0)
             tl.duration = min(cue.end, trimEnd) - max(cue.start, trimStart)
-            tl.isRemovedOnCompletion = false
             tl.fillMode = .forwards
             parent.addSublayer(tl)
         }
