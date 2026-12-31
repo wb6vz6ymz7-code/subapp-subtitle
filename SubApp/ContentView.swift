@@ -5,6 +5,7 @@ import Speech
 import UniformTypeIdentifiers
 import PhotosUI
 import WhisperKit
+import Vision
 
 struct Cue: Identifiable {
     let id = UUID()
@@ -64,6 +65,8 @@ struct ContentView: View {
     @State private var reverse = false
     @State private var showBGM = false
     @StateObject private var mcp = MCPServer()
+    @State private var bgMode = "無"
+    @State private var bgColor: Color = .black
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -185,6 +188,14 @@ struct ContentView: View {
                                 Text(pipURL == nil ? "選畫中畫影片" : "已選畫中畫（點換）")
                             }
                             Toggle("倒放", isOn: $reverse)
+                        }
+                        Section("去背/摳像") {
+                            Picker("模式", selection: $bgMode) {
+                                ForEach(["無","人物去背","綠幕摳像","藍幕摳像"], id: \.self) { Text($0).tag($0) }
+                            }
+                            ColorPicker("背景顏色", selection: $bgColor)
+                            Text("人物去背不用綠幕，AI 分割人物；匯出會比較慢")
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                         Button("匯出影片（剪輯+字幕+濾鏡）") { exportVideo() }
                         if let exportedURL { ShareLink("分享匯出影片", item: exportedURL) }
@@ -355,6 +366,40 @@ struct ContentView: View {
         }
     }
 
+
+    func personCutout(_ img: CIImage, bg: CIColor) -> CIImage {
+        let req = VNGeneratePersonSegmentationRequest()
+        req.qualityLevel = .balanced
+        req.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        let handler = VNImageRequestHandler(ciImage: img)
+        try? handler.perform([req])
+        guard let mask = req.results?.first?.pixelBuffer else { return img }
+        var maskImg = CIImage(cvPixelBuffer: mask)
+        maskImg = maskImg.transformed(by: CGAffineTransform(
+            scaleX: img.extent.width / maskImg.extent.width,
+            y: img.extent.height / maskImg.extent.height))
+        let bgImg = CIImage(color: bg).cropped(to: img.extent)
+        let blend = CIFilter(name: "CIBlendWithMask")
+        blend?.setValue(img, forKey: kCIInputImageKey)
+        blend?.setValue(bgImg, forKey: kCIInputBackgroundImageKey)
+        blend?.setValue(maskImg, forKey: kCIInputMaskImageKey)
+        return blend?.outputImage ?? img
+    }
+    func chromaKey(_ img: CIImage, green: Bool, bg: CIColor) -> CIImage {
+        let kernel = CIColorKernel(source: """
+        kernel vec4 chroma(__sample s, float green) {
+            float key = green > 0.5 ? s.g - max(s.r, s.b) : s.b - max(s.r, s.g);
+            float alpha = 1.0 - smoothstep(0.05, 0.25, key);
+            return vec4(s.rgb, alpha);
+        }
+        """)
+        guard let kernel,
+              let fg = kernel.apply(extent: img.extent,
+                  arguments: [img, green ? 1.0 : 0.0]) else { return img }
+        let bgImg = CIImage(color: bg).cropped(to: img.extent)
+        return fg.composited(over: bgImg)
+    }
+
     func seek(_ t: Double) {
         player?.seek(to: CMTime(seconds: t, preferredTimescale: 600),
                      toleranceBefore: .zero, toleranceAfter: .zero)
@@ -427,10 +472,21 @@ struct ContentView: View {
         guard let vtrack = comp.tracks(withMediaType: .video).first else { status = "沒有影像軌"; return }
         let size = vtrack.naturalSize
         let vc: AVMutableVideoComposition
-        if let f = ciFilter() {
+        if ciFilter() != nil || bgMode != "無" {
+            let mode = bgMode; let bg = CIColor(color: UIColor(bgColor))
+            let f = ciFilter()
             vc = AVMutableVideoComposition(asset: comp) { req in
-                f.setValue(req.sourceImage, forKey: kCIInputImageKey)
-                req.finish(with: f.outputImage ?? req.sourceImage, context: nil)
+                var img = req.sourceImage
+                if mode == "人物去背" {
+                    img = personCutout(img, bg: bg)
+                } else if mode == "綠幕摳像" || mode == "藍幕摳像" {
+                    img = chromaKey(img, green: mode == "綠幕摳像", bg: bg)
+                }
+                if let f {
+                    f.setValue(img, forKey: kCIInputImageKey)
+                    img = f.outputImage ?? img
+                }
+                req.finish(with: img, context: nil)
             }
         } else {
             vc = AVMutableVideoComposition()
@@ -471,7 +527,7 @@ struct ContentView: View {
                                                  y: abs(size.height) * 0.05)), at: .zero)
             inst.layerInstructions.append(pipInst)
         }
-        if ciFilter() == nil { vc.instructions = [inst] }
+        if ciFilter() == nil && bgMode == "無" { vc.instructions = [inst] }
         // 字幕圖層
         let parent = CALayer(); parent.frame = CGRect(origin: .zero, size: vc.renderSize)
         let videoLayer = CALayer(); videoLayer.frame = parent.frame
