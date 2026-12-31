@@ -63,6 +63,7 @@ struct ContentView: View {
     @State private var pipURL: URL?
     @State private var reverse = false
     @State private var showBGM = false
+    @StateObject private var mcp = MCPServer()
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -72,6 +73,12 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("MCP Server") {
+                    Toggle("開啟 MCP（port 8765）", isOn: Binding(
+                        get: { mcp.running }, set: { _ in mcp.toggle() }))
+                    Text("同 WiFi 電腦連 http://手機IP:8765/mcp，工具：app_status / ping。App 切背景會被 iOS 暫停。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("檔案") {
                     PhotosPicker(selection: $photoItem, matching: .videos) {
                         Text("從相簿選影片")
@@ -237,6 +244,7 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("字幕君")
+            .onAppear { mcp.statusProvider = { status } }
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 status = "讀取相簿影片…"
