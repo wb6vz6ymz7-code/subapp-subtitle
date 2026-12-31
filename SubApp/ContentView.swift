@@ -244,7 +244,24 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("字幕君")
-            .onAppear { mcp.statusProvider = { status } }
+            .onAppear {
+                mcp.statusProvider = { status + " 字幕" + String(cues.count) + "句 " + cues.map(\.text).joined(separator: " / ") }
+                mcp.commandHandler = { name, args in
+                    DispatchQueue.main.async {
+                        switch name {
+                        case "set_trim":
+                            trimStart = args["start"] as? Double ?? trimStart
+                            trimEnd = args["end"] as? Double ?? trimEnd
+                        case "set_filter": filterName = args["name"] as? String ?? filterName
+                        case "set_speed": speed = args["speed"] as? Double ?? speed
+                        case "set_title": overlayText = args["text"] as? String ?? overlayText
+                        case "export_video": exportVideo()
+                        default: break
+                        }
+                    }
+                    return "done: " + name
+                }
+            }
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 status = "讀取相簿影片…"

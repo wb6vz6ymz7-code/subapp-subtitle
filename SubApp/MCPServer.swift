@@ -7,6 +7,7 @@ final class MCPServer: ObservableObject {
     @Published var running = false
     private var listener: NWListener?
     var statusProvider: () -> String = { "ok" }
+    var commandHandler: (String, [String: Any]) -> String = { _, _ in "ok" }
 
     func toggle() { running ? stop() : start() }
     func start() {
@@ -44,11 +45,12 @@ final class MCPServer: ObservableObject {
         case "initialize":
             return wrap(#"{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"subapp","version":"1.0"}}"#)
         case "tools/list":
-            return wrap(#"{"tools":[{"name":"app_status","description":"字幕君目前狀態","inputSchema":{"type":"object","properties":{}}},{"name":"ping","description":"測試連線","inputSchema":{"type":"object","properties":{}}}]}"#)
+            return wrap(#"{"tools":[{"name":"app_status","description":"目前狀態與字幕","inputSchema":{"type":"object","properties":{}}},{"name":"set_trim","description":"設定剪輯起訖秒","inputSchema":{"type":"object","properties":{"start":{"type":"number"},"end":{"type":"number"}}}},{"name":"set_filter","description":"設定濾鏡 無/鮮豔/黑白/暖色/冷色/褪色","inputSchema":{"type":"object","properties":{"name":{"type":"string"}}}},{"name":"set_speed","description":"設定速度 0.25-3","inputSchema":{"type":"object","properties":{"speed":{"type":"number"}}}},{"name":"set_title","description":"設定標題文字","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}},{"name":"export_video","description":"匯出影片","inputSchema":{"type":"object","properties":{}}}]}"#)
         case "tools/call":
             let params = obj["params"] as? [String: Any]
             let name = params?["name"] as? String ?? ""
-            let text = name == "app_status" ? statusProvider() : "pong"
+            let args = params?["arguments"] as? [String: Any] ?? [:]
+            let text = name == "app_status" ? statusProvider() : commandHandler(name, args)
             let escaped = text.replacingOccurrences(of: "\"", with: "\\\"")
             return wrap("{\"content\":[{\"type\":\"text\",\"text\":\"\(escaped)\"}]}")
         case "ping":
