@@ -1,0 +1,189 @@
+import SwiftUI
+import AVFoundation
+import Speech
+import UniformTypeIdentifiers
+
+struct Cue: Identifiable {
+    let id = UUID()
+    var start: Double
+    var end: Double
+    var text: String
+    var speaker: Int = 0
+}
+struct Speaker: Identifiable {
+    let id: Int
+    var name: String
+    var color: Color
+}
+
+struct ContentView: View {
+    @State private var cues: [Cue] = []
+    @State private var speakers: [Speaker] = [
+        Speaker(id: 0, name: "說話者1", color: .white),
+        Speaker(id: 1, name: "說話者2", color: .yellow),
+        Speaker(id: 2, name: "說話者3", color: .cyan),
+        Speaker(id: 3, name: "說話者4", color: .pink)
+    ]
+    @State private var vocab = ""              // 自訂詞彙，一行一個
+    @State private var fontName = "PingFangTC-Semibold"
+    @State private var fontSize: Double = 28
+    @State private var outline = true
+    @State private var bgOpacity: Double = 0.45
+    @State private var status = "選一個影片或音訊開始"
+    @State private var showPicker = false
+    @State private var mediaURL: URL?
+    @State private var player: AVPlayer?
+
+    let fonts = ["PingFangTC-Regular","PingFangTC-Semibold","PingFangTC-Bold",
+                 "Heiti TC","Arial Rounded MT Bold","Helvetica-Bold"]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("檔案") {
+                    Button("選擇影片／音訊") { showPicker = true }
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                    if let player { VideoPlayer(player: player).frame(height: 220) }
+                }
+                Section("自訂詞彙（人名、專有名詞，一行一個）") {
+                    TextEditor(text: $vocab).frame(height: 70)
+                }
+                Section("字幕樣式") {
+                    Picker("字體", selection: $fontName) {
+                        ForEach(fonts, id: \.self) { Text($0).tag($0) }
+                    }
+                    HStack { Text("大小"); Slider(value: $fontSize, in: 16...48)
+                             Text("\(Int(fontSize))") }
+                    Toggle("黑邊描邊", isOn: $outline)
+                    HStack { Text("背景濃度"); Slider(value: $bgOpacity, in: 0...0.9) }
+                    Text("預覽字幕 Preview")
+                        .font(.custom(fontName, size: fontSize))
+                        .foregroundStyle(speakers[0].color)
+                        .padding(6)
+                        .background(Color.black.opacity(bgOpacity))
+                        .cornerRadius(8)
+                }
+                Section("說話者顏色（每個人可單獨改）") {
+                    ForEach($speakers) { $sp in
+                        HStack {
+                            TextField("名字", text: $sp.name)
+                            ColorPicker("", selection: $sp.color)
+                        }
+                    }
+                }
+                Section("字幕（點顏色圈換說話者，可改文字）") {
+                    ForEach($cues) { $cue in
+                        HStack(alignment: .top) {
+                            Button {
+                                cue.speaker = (cue.speaker + 1) % speakers.count
+                            } label: {
+                                Circle().fill(speakers[cue.speaker].color)
+                                    .frame(width: 22, height: 22)
+                                    .overlay(Circle().stroke(.gray))
+                            }
+                            VStack(alignment: .leading) {
+                                Text("\(fmt(cue.start)) → \(fmt(cue.end)) · \(speakers[cue.speaker].name)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                TextField("字幕", text: $cue.text, axis: .vertical)
+                                    .foregroundStyle(speakers[cue.speaker].color)
+                            }
+                        }
+                    }
+                }
+                if !cues.isEmpty {
+                    Section("匯出") {
+                        ShareLink("匯出 SRT", item: makeSRT())
+                        ShareLink("匯出 ASS（帶顏色樣式）", item: makeASS())
+                    }
+                }
+            }
+            .navigationTitle("字幕君")
+            .fileImporter(isPresented: $showPicker,
+                          allowedContentTypes: [.movie, .audio]) { r in
+                if case .success(let url) = r { start(url) }
+            }
+        }
+    }
+
+    func fmt(_ t: Double) -> String {
+        String(format: "%02d:%05.2f", Int(t)/60, t.truncatingRemainder(dividingBy: 60))
+    }
+
+    func start(_ url: URL) {
+        _ = url.startAccessingSecurityScopedResource()
+        mediaURL = url
+        player = AVPlayer(url: url)
+        status = "辨識中…"
+        SFSpeechRecognizer.requestAuthorization { auth in
+            guard auth == .authorized else {
+                DispatchQueue.main.async { status = "沒給語音辨識權限" }; return
+            }
+            let rec = SFSpeechRecognizer(locale: Locale(identifier: "zh-TW"))!
+            let req = SFSpeechURLRecognitionRequest(url: url)
+            req.shouldReportPartialResults = false
+            req.requiresOnDeviceRecognition = rec.supportsOnDeviceRecognition
+            // 自訂詞彙：提高人名/專有名詞辨識率
+            req.contextualStrings = vocab.split(separator: "\n").map(String.init)
+            rec.recognitionTask(with: req) { res, err in
+                DispatchQueue.main.async {
+                    if let err { status = "失敗：\(err.localizedDescription)"; return }
+                    guard let res, res.isFinal else { return }
+                    cues = makeCues(res.bestTranscription.segments)
+                    status = "完成，共 \(cues.count) 句。點顏色圈指定說話者。"
+                }
+            }
+        }
+    }
+
+    // 依停頓切句；說話者先全歸 0，之後點圈切換
+    // 注意：iOS 內建 Speech 沒有說話者分離(diarization)，
+    // 要全自動分人需接 WhisperKit + pyannote 模型（見 README）
+    func makeCues(_ segs: [SFTranscriptionSegment]) -> [Cue] {
+        var out: [Cue] = []; var buf: [SFTranscriptionSegment] = []
+        func flush() {
+            guard let f = buf.first, let l = buf.last else { return }
+            out.append(Cue(start: f.timestamp, end: l.timestamp + l.duration,
+                           text: buf.map(\.substring).joined()))
+            buf = []
+        }
+        for s in segs {
+            if let last = buf.last,
+               s.timestamp - (last.timestamp + last.duration) > 0.7 { flush() }
+            buf.append(s)
+            if buf.map(\.substring).joined().count > 24 { flush() }
+        }
+        flush(); return out
+    }
+
+    func makeSRT() -> String {
+        cues.enumerated().map { i, c in
+            "\(i+1)\n\(srtTime(c.start)) --> \(srtTime(c.end))\n\(c.text)\n"
+        }.joined(separator: "\n")
+    }
+    func srtTime(_ t: Double) -> String {
+        let ms = Int(t * 1000)
+        return String(format: "%02d:%02d:%02d,%03d",
+                      ms/3600000, ms/60000%60, ms/1000%60, ms%1000)
+    }
+    func makeASS() -> String {
+        var s = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n"
+        s += "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, Outline, Shadow, Alignment, MarginV\n"
+        for sp in speakers {
+            s += "Style: \(sp.name),\(fontName),\(Int(fontSize)*2),\(assColor(sp.color)),&H00000000,&H\(String(format:"%02X",Int((1-bgOpacity)*255)))000000,-1,\(outline ? 3 : 0),0,2,40\n"
+        }
+        s += "\n[Events]\nFormat: Layer, Start, End, Style, Text\n"
+        for c in cues {
+            s += "Dialogue: 0,\(assTime(c.start)),\(assTime(c.end)),\(speakers[c.speaker].name),\(c.text)\n"
+        }
+        return s
+    }
+    func assTime(_ t: Double) -> String {
+        let cs = Int(t * 100)
+        return String(format: "%d:%02d:%02d.%02d", cs/360000, cs/6000%60, cs/100%60, cs%100)
+    }
+    func assColor(_ c: Color) -> String {
+        let u = UIColor(c); var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        u.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "&H00%02X%02X%02X", Int(b*255), Int(g*255), Int(r*255))
+    }
+}
