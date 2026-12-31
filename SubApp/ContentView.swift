@@ -41,6 +41,11 @@ struct ContentView: View {
     @State private var duration: Double = 0
     @State private var now: Double = 0
     @State private var exportedURL: URL?
+    @State private var thumbs: [UIImage] = []
+    @State private var segments: [(Double, Double)] = []
+    @State private var speed: Double = 1
+    @State private var volume: Double = 1
+    @State private var filterName = "無"
     @State private var mediaURL: URL?
     @State private var player: AVPlayer?
 
@@ -78,7 +83,39 @@ struct ContentView: View {
                             Slider(value: $trimStart, in: 0...max(duration, 0.1)) { _ in seek(trimStart) } }
                         HStack { Text("剪輯終點 \(fmt(trimEnd))")
                             Slider(value: $trimEnd, in: 0...max(duration, 0.1)) { _ in seek(trimEnd) } }
-                        Button("匯出剪輯+燒錄字幕影片") { exportVideo() }
+                        if !thumbs.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 2) {
+                                    ForEach(Array(thumbs.enumerated()), id: \.offset) { i, img in
+                                        Image(uiImage: img).resizable().frame(width: 56, height: 40)
+                                            .cornerRadius(4)
+                                            .overlay(RoundedRectangle(cornerRadius: 4)
+                                                .stroke(abs(now - duration * Double(i) / Double(max(thumbs.count-1,1))) < duration/Double(max(thumbs.count,1))
+                                                        ? Color.yellow : Color.clear, lineWidth: 2))
+                                            .onTapGesture { seek(duration * Double(i) / Double(max(thumbs.count-1,1))) }
+                                    }
+                                }
+                            }.frame(height: 44)
+                        }
+                        HStack {
+                            Button("✂️ 在目前位置分割") { splitAtNow() }
+                            Button("重置片段") { segments = [] }
+                        }
+                        ForEach(Array(segments.enumerated()), id: \.offset) { i, seg in
+                            HStack {
+                                Text("片段\(i+1) \(fmt(seg.0))–\(fmt(seg.1))")
+                                Spacer()
+                                Button("刪除") { segments.remove(at: i) }.foregroundStyle(.red)
+                            }
+                        }
+                        HStack { Text("速度 \(String(format:"%.2f",speed))x")
+                            Slider(value: $speed, in: 0.25...3) }
+                        HStack { Text("音量")
+                            Slider(value: $volume, in: 0...2) }
+                        Picker("濾鏡", selection: $filterName) {
+                            ForEach(["無","鮮豔","黑白","暖色","冷色","褪色"], id: \.self) { Text($0).tag($0) }
+                        }
+                        Button("匯出影片（剪輯+字幕+濾鏡）") { exportVideo() }
                         if let exportedURL { ShareLink("分享匯出影片", item: exportedURL) }
                     }
                 }
@@ -159,6 +196,41 @@ struct ContentView: View {
     }
 
 
+
+    func splitAtNow() {
+        if segments.isEmpty { segments = [(trimStart, trimEnd)] }
+        for i in segments.indices where now > segments[i].0 + 0.2 && now < segments[i].1 - 0.2 {
+            let seg = segments[i]
+            segments[i] = (seg.0, now)
+            segments.insert((now, seg.1), at: i + 1)
+            break
+        }
+    }
+    func makeThumbs(_ asset: AVURLAsset) {
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 160, height: 160)
+        let dur = CMTimeGetSeconds(asset.duration)
+        let times = (0..<12).map { CMTime(seconds: dur * Double($0) / 11, preferredTimescale: 600) }
+        gen.generateCGImagesAsynchronously(forTimes: times.map { NSValue(time: $0) }) { _, img, _, _, _ in
+            if let img { DispatchQueue.main.async { thumbs.append(UIImage(cgImage: img)) } }
+        }
+        thumbs = []
+    }
+    func ciFilter() -> CIFilter? {
+        switch filterName {
+        case "鮮豔": let f = CIFilter(name: "CIColorControls")
+            f?.setValue(1.4, forKey: kCIInputSaturationKey); return f
+        case "黑白": return CIFilter(name: "CIPhotoEffectMono")
+        case "暖色": let f = CIFilter(name: "CITemperatureAndTint")
+            f?.setValue(CIVector(x: 7500, y: 0), forKey: "inputTargetNeutral"); return f
+        case "冷色": let f = CIFilter(name: "CITemperatureAndTint")
+            f?.setValue(CIVector(x: 4500, y: 0), forKey: "inputTargetNeutral"); return f
+        case "褪色": return CIFilter(name: "CIPhotoEffectFade")
+        default: return nil
+        }
+    }
+
     func seek(_ t: Double) {
         player?.seek(to: CMTime(seconds: t, preferredTimescale: 600),
                      toleranceBefore: .zero, toleranceAfter: .zero)
@@ -171,18 +243,40 @@ struct ContentView: View {
         status = "匯出影片中…"
         let asset = AVURLAsset(url: mediaURL)
         let comp = AVMutableComposition()
-        let range = CMTimeRange(start: CMTime(seconds: trimStart, preferredTimescale: 600),
-                                end: CMTime(seconds: max(trimEnd, trimStart + 0.1), preferredTimescale: 600))
-        for type in [AVMediaType.video, .audio] {
-            if let src = asset.tracks(withMediaType: type).first,
-               let dst = comp.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                try? dst.insertTimeRange(range, of: src, at: .zero)
-                if type == .video { dst.preferredTransform = src.preferredTransform }
+        let segs = segments.isEmpty ? [(trimStart, max(trimEnd, trimStart + 0.1))] : segments
+        var cursor = CMTime.zero
+        for seg in segs {
+            let range = CMTimeRange(start: CMTime(seconds: seg.0, preferredTimescale: 600),
+                                    end: CMTime(seconds: seg.1, preferredTimescale: 600))
+            for type in [AVMediaType.video, .audio] {
+                if let src = asset.tracks(withMediaType: type).first {
+                    let dst = comp.tracks(withMediaType: type).first
+                        ?? comp.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid)
+                    if let dst {
+                        try? dst.insertTimeRange(range, of: src, at: cursor)
+                        if type == .video { dst.preferredTransform = src.preferredTransform }
+                    }
+                }
             }
+            let scaled = CMTimeMultiplyByFloat64(range.duration, multiplier: 1.0 / speed)
+            if speed != 1 {
+                for track in comp.tracks {
+                    track.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: scaled)
+                }
+            }
+            cursor = CMTimeAdd(cursor, scaled)
         }
         guard let vtrack = comp.tracks(withMediaType: .video).first else { status = "沒有影像軌"; return }
         let size = vtrack.naturalSize
-        let vc = AVMutableVideoComposition()
+        let vc: AVMutableVideoComposition
+        if let f = ciFilter() {
+            vc = AVMutableVideoComposition(asset: comp) { req in
+                f.setValue(req.sourceImage, forKey: kCIInputImageKey)
+                req.finish(with: f.outputImage ?? req.sourceImage, context: nil)
+            }
+        } else {
+            vc = AVMutableVideoComposition()
+        }
         vc.renderSize = CGSize(width: abs(size.width), height: abs(size.height))
         vc.frameDuration = CMTime(value: 1, timescale: 30)
         let inst = AVMutableVideoCompositionInstruction()
@@ -190,7 +284,7 @@ struct ContentView: View {
         let layerInst = AVMutableVideoCompositionLayerInstruction(assetTrack: vtrack)
         layerInst.setTransform(vtrack.preferredTransform, at: .zero)
         inst.layerInstructions = [layerInst]
-        vc.instructions = [inst]
+        if ciFilter() == nil { vc.instructions = [inst] }
         // 字幕圖層
         let parent = CALayer(); parent.frame = CGRect(origin: .zero, size: vc.renderSize)
         let videoLayer = CALayer(); videoLayer.frame = parent.frame
@@ -221,6 +315,13 @@ struct ContentView: View {
             .appendingPathComponent("edited-\(UUID().uuidString).mp4")
         guard let exp = AVAssetExportSession(asset: comp,
               presetName: AVAssetExportPresetHighestQuality) else { return }
+        if let atrack = comp.tracks(withMediaType: .audio).first {
+            let mix = AVMutableAudioMix()
+            let params = AVMutableAudioMixInputParameters(track: atrack)
+            params.setVolume(Float(volume), at: .zero)
+            mix.inputParameters = [params]
+            exp.audioMix = mix
+        }
         exp.outputURL = out; exp.outputFileType = .mp4; exp.videoComposition = vc
         exp.exportAsynchronously {
             DispatchQueue.main.async {
@@ -247,6 +348,7 @@ struct ContentView: View {
         trimStart = 0; trimEnd = duration
         player?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
                                        queue: .main) { t in now = CMTimeGetSeconds(t) }
+        makeThumbs(asset)
         status = "抽音軌中…"
         extractAudio(url) { audioURL in
             guard let audioURL else {
