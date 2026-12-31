@@ -1,7 +1,6 @@
 import SwiftUI
 import AVFoundation
 import AVKit
-
 import Speech
 import UniformTypeIdentifiers
 
@@ -115,23 +114,52 @@ struct ContentView: View {
         _ = url.startAccessingSecurityScopedResource()
         mediaURL = url
         player = AVPlayer(url: url)
-        status = "辨識中…"
+        status = "抽音軌中…"
+        extractAudio(url) { audioURL in
+            guard let audioURL else {
+                DispatchQueue.main.async { status = "這個檔案沒有音軌" }; return
+            }
+            recognize(audioURL)
+        }
+    }
+
+    func extractAudio(_ url: URL, done: @escaping (URL?) -> Void) {
+        let asset = AVURLAsset(url: url)
+        guard !asset.tracks(withMediaType: .audio).isEmpty else { done(nil); return }
+        let out = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-\(UUID().uuidString).m4a")
+        guard let exp = AVAssetExportSession(asset: asset,
+              presetName: AVAssetExportPresetAppleM4A) else { done(url); return }
+        exp.outputURL = out
+        exp.outputFileType = .m4a
+        exp.exportAsynchronously {
+            done(exp.status == .completed ? out : url)
+        }
+    }
+
+    func recognize(_ url: URL) {
+        DispatchQueue.main.async { status = "辨識中…" }
         SFSpeechRecognizer.requestAuthorization { auth in
             guard auth == .authorized else {
                 DispatchQueue.main.async { status = "沒給語音辨識權限" }; return
             }
             let rec = SFSpeechRecognizer(locale: Locale(identifier: "zh-TW"))!
             let req = SFSpeechURLRecognitionRequest(url: url)
-            req.shouldReportPartialResults = false
-            req.requiresOnDeviceRecognition = rec.supportsOnDeviceRecognition
-            // 自訂詞彙：提高人名/專有名詞辨識率
+            req.shouldReportPartialResults = true
+            req.taskHint = .dictation
             req.contextualStrings = vocab.split(separator: "\n").map(String.init)
+            var got = false
             rec.recognitionTask(with: req) { res, err in
                 DispatchQueue.main.async {
-                    if let err { status = "失敗：\(err.localizedDescription)"; return }
-                    guard let res, res.isFinal else { return }
-                    cues = makeCues(res.bestTranscription.segments)
-                    status = "完成，共 \(cues.count) 句。點顏色圈指定說話者。"
+                    if let res {
+                        got = true
+                        cues = makeCues(res.bestTranscription.segments)
+                        status = res.isFinal
+                            ? "完成，共 \(cues.count) 句。點顏色圈指定說話者。"
+                            : "辨識中…已 \(cues.count) 句"
+                    } else if let err, !got {
+                        status = "失敗：\(err.localizedDescription)（影片太吵/太遠會辨識不到，換近一點的試試）"
+                    }
                 }
             }
         }
